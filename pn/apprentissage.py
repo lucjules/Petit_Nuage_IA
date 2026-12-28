@@ -12,8 +12,9 @@ from collections import Counter
 from difflib import SequenceMatcher
 
 MOT_RE = re.compile(r"[^\W\d_]+|\d+(?:[.,]\d+)?", re.UNICODE)
-MOTS_VIDES = set("""a au aux avec ce ces dans de des du elle en et eux il ils je la le les leur lui ma mais me même mes moi mon ne nos notre nous on ou où par pas pour qu que qui sa se ses son sur ta te tes toi ton tu un une vos votre vous c d j l m n s t y être avoir faire""".split())
+MOTS_VIDES = set("""a au aux avec ce ces dans de des du elle en et eux il ils je la le les leur lui ma mais me meme mes moi mon ne nos notre nous on ou par pas pour qu que qui sa se ses son sur ta te tes toi ton tu un une vos votre vous c d j l m n s t y etre avoir faire""".split())
 NEGATIONS = {"ne", "pas", "jamais", "aucun", "aucune", "sans", "non", "plus", "moins"}
+GENERIQUES = set("""quelle quel quels quelles comment pourquoi quand combien ou est sont etre faire peut peux pourrais voudrais donner donne trouve trouver cherche recherche savoir preciser precision""".split())
 EQUIVALENCES = {
     "docteur": "medecin", "doc": "medecin", "medecin": "medecin",
     "auto": "voiture", "automobile": "voiture", "voiture": "voiture",
@@ -59,7 +60,7 @@ def _similarite_token(a, b):
 
 
 class MoteurApprentissage:
-    """Combine TF-IDF, n-grammes de caractères, couverture et garde-fous."""
+    """Combine TF-IDF, n-grammes, couverture et garde-fous de contradiction."""
 
     def classer(self, exemples, question, limite=5):
         docs = [e for e in exemples if isinstance(e, dict) and e.get("question") and e.get("reponse")]
@@ -68,7 +69,7 @@ class MoteurApprentissage:
         qnorm = normaliser(question)
         qtokens = jetons(question) or jetons(question, True)
         qnums = set(re.findall(r"\d+(?:[.,]\d+)?", qnorm))
-        qneg = bool(NEGATIONS.intersection(normaliser(question).split()))
+        qneg = bool(NEGATIONS.intersection(qnorm.split()))
         token_docs = [jetons(d["question"]) or jetons(d["question"], True) for d in docs]
         df = Counter(t for tokens in token_docs for t in set(tokens))
         n = len(docs)
@@ -80,8 +81,7 @@ class MoteurApprentissage:
             comptes = Counter(tokens)
             return {t: (1+math.log(c))*idf(t) for t, c in comptes.items()}
 
-        qv = vecteur(qtokens)
-        qchar = _ngrammes(question)
+        qv, qchar = vecteur(qtokens), _ngrammes(question)
         total_idf = sum(idf(t) for t in set(qtokens)) or 1.0
         resultats = []
         for doc, tokens in zip(docs, token_docs):
@@ -93,20 +93,25 @@ class MoteurApprentissage:
                 lexical = _cosinus(qv, vecteur(tokens))
                 caracteres = _cosinus(qchar, _ngrammes(doc["question"]))
                 ensemble = set(tokens)
-                exacts = sum(idf(t) for t in ensemble.intersection(qtokens))
-                souple = 0.0
+                exacte = sum(idf(t) for t in ensemble.intersection(qtokens))
+                souple, inconnus = 0.0, []
                 for t in set(qtokens):
                     meilleur = max((_similarite_token(t, d) for d in ensemble), default=0.0)
                     partiel = 0.5*max(0.0, (meilleur-0.72)/0.28) if meilleur >= 0.72 else 0.0
                     souple += idf(t)*(1.0 if meilleur == 1.0 else partiel)
-                couverture = min(1.0, max(exacts, souple)/total_idf)
+                    if meilleur < 0.72 and t not in GENERIQUES and len(t) >= 3:
+                        inconnus.append(t)
+                couverture = min(1.0, max(exacte, souple)/total_idf)
                 sequence = SequenceMatcher(None, qnorm, dnorm).ratio()
                 score = 0.56*lexical + 0.20*caracteres + 0.16*couverture + 0.08*sequence
-                dnums = set(re.findall(r"\d+(?:[.,]\d+)?", dnorm))
-                if qnums != dnums:
+                # Un nom, une entité ou un concept inconnu ne doit pas être noyé dans
+                # une question par ailleurs identique (« France » contre « Italie »).
+                if inconnus:
+                    score = min(score, 0.49)
+                    couverture = min(couverture, 0.49)
+                if qnums != set(re.findall(r"\d+(?:[.,]\d+)?", dnorm)):
                     score = min(score*0.45, 0.45)
-                dneg = bool(NEGATIONS.intersection(dnorm.split()))
-                if qneg != dneg:
+                if qneg != bool(NEGATIONS.intersection(dnorm.split())):
                     score = min(score*0.35, 0.35)
             resultats.append({"id": doc.get("id", ""), "question": doc["question"],
                               "reponse": doc["reponse"], "score": round(min(1.0, score), 4),
@@ -118,7 +123,7 @@ class MoteurApprentissage:
         if not classes:
             return {"accepte": False, "raison": "aucun_exemple", "suggestions": []}
         meilleur = classes[0]
-        assez_proche = meilleur["score"] >= seuil and meilleur["couverture"] >= 0.72
+        assez_proche = meilleur["score"] >= seuil and meilleur["couverture"] >= 0.45
         if normaliser(question) == normaliser(meilleur["question"]):
             assez_proche = True
         ambigu = False

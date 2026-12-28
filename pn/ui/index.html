@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Petit Nuage — local et prudent</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="cloud">☁</span><span>Petit Nuage<small>local · v4</small></span></div>
+      <button id="new-chat" class="primary wide">＋ Nouveau chat</button>
+      <label class="search-label" for="search">Rechercher</label>
+      <input id="search" type="search" placeholder="Chat, message ou exemple…" autocomplete="off">
+      <nav id="chat-list" aria-label="Conversations"></nav>
+      <div class="sidebar-bottom">
+        <p id="status" class="status">Connexion au serveur local…</p>
+        <a class="button wide" href="/api/export" download>Exporter les données</a>
+        <button id="import-button" class="wide">Importer une sauvegarde</button>
+        <input id="import-file" type="file" accept="application/json" hidden>
+      </div>
+    </aside>
+
+    <section class="panel">
+      <header class="toolbar">
+        <div><h1 id="chat-title">Petit Nuage</h1><p>Vos réponses, pas celles d’Internet.</p></div>
+        <div class="actions">
+          <button id="rename-chat">Renommer</button>
+          <button id="delete-chat" class="danger">Supprimer</button>
+        </div>
+      </header>
+
+      <div class="notice">
+        <strong>Ce n’est pas un modèle génératif.</strong> Petit Nuage retrouve uniquement les exemples enseignés dans ce chat.
+        Si la question est trop différente ou ambiguë, il préfère s’abstenir. Une similarité élevée ne garantit pas que la réponse soit vraie.
+      </div>
+
+      <div id="messages" class="messages" aria-live="polite">
+        <div class="empty">Enseigne-lui une première réponse dans le panneau ci-dessous.</div>
+      </div>
+
+      <form id="composer" class="composer">
+        <label class="sr-only" for="message">Message</label>
+        <textarea id="message" rows="2" maxlength="1000" placeholder="Écris ton message… (Entrée pour envoyer, Maj+Entrée pour une ligne)" required></textarea>
+        <button id="send" class="primary" type="submit">Envoyer</button>
+      </form>
+
+      <details class="teaching" open>
+        <summary>Enseigner et inspecter les réponses apprises</summary>
+        <form id="teach-form" class="teach-form">
+          <label>Question<input id="teach-question" maxlength="500" required placeholder="Quelle est la capitale de la France ?"></label>
+          <label>Réponse exacte<input id="teach-answer" maxlength="2000" required placeholder="Paris."></label>
+          <button class="primary" type="submit">Apprendre</button>
+        </form>
+        <div class="threshold">
+          <label for="threshold">Seuil de prudence : <output id="threshold-value">0,54</output></label>
+          <input id="threshold" type="range" min="0.40" max="0.85" step="0.01" value="0.54">
+          <span>Plus haut = plus d’abstentions.</span>
+        </div>
+        <div id="examples" class="examples"></div>
+      </details>
+      <footer>Données non chiffrées dans le dossier local · aucun réseau externe · aucun contrôle du PC</footer>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

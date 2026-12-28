@@ -1,10 +1,12 @@
-"""Commandes simples : installer, lancer et apprendre."""
+"""Commandes simples : installer via le script, lancer et apprendre."""
 from __future__ import annotations
 
 import argparse
 import json
 import sys
 import threading
+import urllib.error
+import urllib.request
 import webbrowser
 from pathlib import Path
 
@@ -28,10 +30,53 @@ def _reference_chat(store, reference=None, creer=False):
     raise ValueError("Aucun chat. Crée-en un avec : python petit-nuage nouveau")
 
 
+def _http(port, chemin, methode="GET", payload=None, csrf=None):
+    headers = {}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers.update({"Content-Type": "application/json", "X-PN-CSRF": csrf or ""})
+    requete = urllib.request.Request(f"http://127.0.0.1:{port}{chemin}", data=data,
+                                     headers=headers, method=methode)
+    try:
+        with urllib.request.urlopen(requete, timeout=3) as reponse:
+            return json.loads(reponse.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            message = json.loads(exc.read().decode("utf-8")).get("erreur", str(exc))
+        except Exception:
+            message = str(exc)
+        raise ValueError(f"Serveur local : {message}") from exc
+
+
+def _serveur_actif(port):
+    try:
+        statut = _http(port, "/api/status")
+        return statut.get("version", "").startswith("4.")
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, ValueError):
+        return False
+
+
 def _apprendre(args):
-    store = Stockage(args.data_dir)
-    chat = _reference_chat(store, args.chat, creer=True)
-    exemple, cree = store.apprendre(chat["id"], args.question, args.reponse)
+    # Si l'interface tourne, passer par son API évite deux écrivains JSON concurrents
+    # et rend l'exemple immédiatement visible dans le navigateur.
+    if _serveur_actif(args.port):
+        config = _http(args.port, "/api/config")
+        csrf = config["csrf"]
+        chats = _http(args.port, "/api/chats")["chats"]
+        chat = next((c for c in chats if args.chat and (c["id"] == args.chat or c["name"].casefold() == args.chat.casefold())), None)
+        if chat is None and args.chat:
+            raise ValueError(f"Chat introuvable sur le serveur : {args.chat}")
+        if chat is None:
+            chat = chats[0] if chats else _http(args.port, "/api/chats/new", "POST", {"name": "Nouveau chat"}, csrf)["chat"]
+        resultat = _http(args.port, "/api/teach", "POST", {
+            "chat_id": chat["id"], "question": args.question, "reponse": args.reponse,
+        }, csrf)
+        exemple, cree = resultat["exemple"], resultat["cree"]
+    else:
+        store = Stockage(args.data_dir)
+        chat = _reference_chat(store, args.chat, creer=True)
+        exemple, cree = store.apprendre(chat["id"], args.question, args.reponse)
     action = "Appris" if cree else "Réponse mise à jour"
     print(f"{action} dans « {chat['name']} » : {exemple['question']} → {exemple['reponse']}")
     print("Le mode appris s'abstiendra si une future question est trop différente.")
@@ -56,6 +101,7 @@ def _chat(args):
     store = Stockage(args.data_dir)
     chat = _reference_chat(store, args.chat, creer=True)
     print(f"Chat « {chat['name']} ». Commandes : /apprendre, /exemples, /quitter")
+    print("Arrête l'interface web avant d'utiliser ce terminal sur les mêmes données.")
     for message in chat["messages"]:
         print(f"{'Toi' if message['role'] == 'user' else 'Nuage'} : {message['texte']}")
     while True:
@@ -78,7 +124,7 @@ def _chat(args):
                 reponse = input("Réponse exacte > ")
                 store.apprendre(chat["id"], question, reponse)
                 print("Enregistré localement.")
-            except ValueError as exc:
+            except (ValueError, EOFError) as exc:
                 print(f"Refusé : {exc}")
             continue
         try:
@@ -90,8 +136,7 @@ def _chat(args):
 
 
 def _chats(args):
-    store = Stockage(args.data_dir)
-    chats = store.chats()
+    chats = Stockage(args.data_dir).chats()
     if not chats:
         print("Aucun chat.")
     for chat in chats:
@@ -106,14 +151,16 @@ def _nouveau(args):
 
 
 def _renommer(args):
-    store = Stockage(args.data_dir); chat = _reference_chat(store, args.chat)
+    store = Stockage(args.data_dir)
+    chat = _reference_chat(store, args.chat)
     store.renommer(chat["id"], args.nom)
     print("Chat renommé.")
     return 0
 
 
 def _supprimer(args):
-    store = Stockage(args.data_dir); chat = _reference_chat(store, args.chat)
+    store = Stockage(args.data_dir)
+    chat = _reference_chat(store, args.chat)
     confirmation = input(f"Supprimer définitivement « {chat['name']} » et ses exemples ? Tape OUI : ")
     if confirmation != "OUI":
         print("Annulé.")
@@ -124,13 +171,15 @@ def _supprimer(args):
 
 
 def _exemples(args):
-    store = Stockage(args.data_dir); chat = _reference_chat(store, args.chat)
+    store = Stockage(args.data_dir)
+    chat = _reference_chat(store, args.chat)
     if args.oublier:
         confirmation = input(f"Effacer les {len(chat['examples'])} exemples de « {chat['name']} » ? Tape OUI : ")
         if confirmation != "OUI":
             print("Annulé.")
             return 1
-        store.vider_exemples(chat["id"]); print("Exemples effacés.")
+        store.vider_exemples(chat["id"])
+        print("Exemples effacés.")
     else:
         for ex in chat["examples"]:
             print(f"{ex['id']}  {ex['question']} → {ex['reponse']}")
@@ -159,29 +208,53 @@ def _importer(args):
     if confirmation != "OUI":
         print("Annulé.")
         return 1
-    store = Stockage(args.data_dir); store.importer(brut)
+    store = Stockage(args.data_dir)
+    store.importer(brut)
     print("Import terminé. Une copie .bak des données précédentes a été conservée.")
     return 0
 
 
 def parser():
-    p = argparse.ArgumentParser(prog="petit-nuage", description="Assistant local qui_retrieve tes propres réponses et sait s'abstenir.")
+    p = argparse.ArgumentParser(prog="petit-nuage", description="Assistant local qui retrouve tes propres réponses et sait s'abstenir.")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("--data-dir", type=Path, default=dossier_donnees_defaut(), help="Dossier des données locales")
     sub = p.add_subparsers(dest="commande", required=True)
     s = sub.add_parser("lancer", help="Lance l'interface sur 127.0.0.1")
-    s.add_argument("--port", type=int, default=8765); s.add_argument("--no-browser", action="store_true"); s.set_defaults(func=_lancer)
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--no-browser", action="store_true")
+    s.set_defaults(func=_lancer)
     s = sub.add_parser("apprendre", help="Apprends une question et sa réponse")
-    s.add_argument("question"); s.add_argument("reponse"); s.add_argument("--chat"); s.set_defaults(func=_apprendre)
-    s = sub.add_parser("chat", help="Discute dans le terminal")
-    s.add_argument("chat", nargs="?"); s.add_argument("--seuil", type=float, default=.54); s.set_defaults(func=_chat)
-    s = sub.add_parser("chats", help="Liste les chats"); s.set_defaults(func=_chats)
-    s = sub.add_parser("nouveau", help="Crée un chat"); s.add_argument("nom", nargs="?", default="Nouveau chat"); s.set_defaults(func=_nouveau)
-    s = sub.add_parser("renommer", help="Renomme un chat"); s.add_argument("chat"); s.add_argument("nom"); s.set_defaults(func=_renommer)
-    s = sub.add_parser("supprimer", help="Supprime un chat après confirmation"); s.add_argument("chat"); s.set_defaults(func=_supprimer)
-    s = sub.add_parser("exemples", help="Liste ou efface les exemples"); s.add_argument("chat", nargs="?"); s.add_argument("--oublier", action="store_true"); s.set_defaults(func=_exemples)
-    s = sub.add_parser("exporter", help="Exporte toutes les données JSON"); s.add_argument("fichier"); s.set_defaults(func=_exporter)
-    s = sub.add_parser("importer", help="Remplace les données après validation et confirmation"); s.add_argument("fichier"); s.set_defaults(func=_importer)
+    s.add_argument("question")
+    s.add_argument("reponse")
+    s.add_argument("--chat")
+    s.add_argument("--port", type=int, default=8765)
+    s.set_defaults(func=_apprendre)
+    s = sub.add_parser("chat", help="Discute dans le terminal, serveur web arrêté")
+    s.add_argument("chat", nargs="?")
+    s.add_argument("--seuil", type=float, default=.54)
+    s.set_defaults(func=_chat)
+    s = sub.add_parser("chats", help="Liste les chats")
+    s.set_defaults(func=_chats)
+    s = sub.add_parser("nouveau", help="Crée un chat")
+    s.add_argument("nom", nargs="?", default="Nouveau chat")
+    s.set_defaults(func=_nouveau)
+    s = sub.add_parser("renommer", help="Renomme un chat")
+    s.add_argument("chat")
+    s.add_argument("nom")
+    s.set_defaults(func=_renommer)
+    s = sub.add_parser("supprimer", help="Supprime un chat après confirmation")
+    s.add_argument("chat")
+    s.set_defaults(func=_supprimer)
+    s = sub.add_parser("exemples", help="Liste ou efface les exemples")
+    s.add_argument("chat", nargs="?")
+    s.add_argument("--oublier", action="store_true")
+    s.set_defaults(func=_exemples)
+    s = sub.add_parser("exporter", help="Exporte toutes les données JSON")
+    s.add_argument("fichier")
+    s.set_defaults(func=_exporter)
+    s = sub.add_parser("importer", help="Remplace les données après validation et confirmation")
+    s.add_argument("fichier")
+    s.set_defaults(func=_importer)
     return p
 
 

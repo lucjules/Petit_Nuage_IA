@@ -1,10 +1,11 @@
-"""Stockage JSON local, borné, atomique et protégé contre les écritures concurrentes."""
+"""Stockage JSON local, borné, atomique et protégé contre les threads concurrents."""
 from __future__ import annotations
 
 import copy
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -27,7 +28,7 @@ def _texte(value, limite, champ):
 
 
 class Stockage:
-    """Les mutations sont sérialisées et chaque sauvegarde remplace le fichier atomiquement."""
+    """Les mutations de ce processus sont sérialisées et les remplacements atomiques."""
 
     def __init__(self, dossier):
         self.dossier = Path(dossier).expanduser().resolve()
@@ -59,8 +60,7 @@ class Stockage:
         chats = brut["chats"]
         if len(chats) > MAX_CHATS:
             raise ValueError(f"Import limité à {MAX_CHATS} chats.")
-        propres = []
-        identifiants = set()
+        propres, identifiants = [], set()
         for chat in chats:
             if not isinstance(chat, dict):
                 raise ValueError("Chat invalide.")
@@ -78,14 +78,19 @@ class Stockage:
             for msg in messages:
                 if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant"):
                     raise ValueError("Message invalide.")
-                messages_propres.append({
+                item = {
                     "role": msg["role"],
                     "texte": _texte(msg.get("texte"), 5000, "Message"),
                     "origine": str(msg.get("origine", ""))[:120],
                     "date": int(msg.get("date", 0)),
-                })
-            exemples_propres = []
-            ids_exemples = set()
+                }
+                if msg.get("similarite") is not None:
+                    similarite = float(msg["similarite"])
+                    if not 0 <= similarite <= 1:
+                        raise ValueError("Similarité invalide.")
+                    item["similarite"] = similarite
+                messages_propres.append(item)
+            exemples_propres, ids_exemples = [], set()
             for ex in exemples:
                 if not isinstance(ex, dict):
                     raise ValueError("Exemple invalide.")
@@ -107,9 +112,11 @@ class Stockage:
 
     def _sauver(self):
         self.dossier.mkdir(parents=True, exist_ok=True)
+        # Copie de secours sans déplacer l'original : une erreur d'écriture laisse
+        # toujours l'ancien fichier principal en place jusqu'au os.replace final.
         if self.fichier.exists():
             try:
-                self.fichier.replace(self.fichier.with_suffix(".json.bak"))
+                shutil.copy2(self.fichier, self.fichier.with_suffix(".json.bak"))
             except OSError:
                 pass
         fd, tmp = tempfile.mkstemp(prefix="petit-nuage-", suffix=".tmp", dir=self.dossier)
@@ -132,10 +139,7 @@ class Stockage:
 
     def chat(self, cid):
         with self.verrou:
-            for chat in self.data["chats"]:
-                if chat["id"] == cid:
-                    return copy.deepcopy(chat)
-        raise ValueError("Chat introuvable.")
+            return copy.deepcopy(self._trouver(cid))
 
     def nouveau_chat(self, nom="Nouveau chat"):
         nom = _texte(nom, 60, "Nom du chat")
@@ -151,8 +155,7 @@ class Stockage:
     def renommer(self, cid, nom):
         nom = _texte(nom, 60, "Nom du chat")
         with self.verrou:
-            chat = self._trouver(cid)
-            chat["name"] = nom
+            self._trouver(cid)["name"] = nom
             self._sauver()
 
     def supprimer_chat(self, cid):
@@ -170,6 +173,8 @@ class Stockage:
         raise ValueError("Chat introuvable.")
 
     def trouver_par_nom_ou_id(self, reference):
+        if not isinstance(reference, str):
+            return None
         with self.verrou:
             for chat in self.data["chats"]:
                 if chat["id"] == reference or chat["name"].casefold() == reference.casefold():
@@ -182,10 +187,10 @@ class Stockage:
         with self.verrou:
             chat = self._trouver(cid)
             maintenant = int(time.time())
+            assistant = {"role": "assistant", "texte": reponse, "origine": origine[:120],
+                         "similarite": similarite, "date": maintenant}
             chat["messages"].extend([
-                {"role": "user", "texte": question, "origine": "", "date": maintenant},
-                {"role": "assistant", "texte": reponse, "origine": origine[:120],
-                 "similarite": similarite, "date": maintenant},
+                {"role": "user", "texte": question, "origine": "", "date": maintenant}, assistant,
             ])
             chat["messages"] = chat["messages"][-MAX_MESSAGES:]
             self._sauver()
