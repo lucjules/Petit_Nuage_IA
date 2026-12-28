@@ -86,28 +86,28 @@ class MoteurApprentissage:
         resultats = []
         for doc, tokens in zip(docs, token_docs):
             dnorm = normaliser(doc["question"])
+            lexical = couverture = 0.0
             if qnorm == dnorm:
                 score, lexical, couverture = 1.0, 1.0, 1.0
             else:
                 lexical = _cosinus(qv, vecteur(tokens))
                 caracteres = _cosinus(qchar, _ngrammes(doc["question"]))
-                exacts = sum(idf(t) for t in set(qtokens) if t in set(tokens))
-                # Une reformulation proche de mots connus compte partiellement ; une entité
-                # inconnue (France/Italie, par exemple) ne doit pas être ignorée.
+                ensemble = set(tokens)
+                exacts = sum(idf(t) for t in ensemble.intersection(qtokens))
                 souple = 0.0
                 for t in set(qtokens):
-                    meilleur = max((_similarite_token(t, d) for d in set(tokens)), default=0.0)
-                    souple += idf(t) * (1.0 if meilleur == 1.0 else 0.5 * max(0.0, (meilleur-0.72)/0.28) if meilleur >= 0.72 else 0.0)
-                couverture = min(1.0, souple/total_idf)
-                couverture = max(couverture, exacts/total_idf)
+                    meilleur = max((_similarite_token(t, d) for d in ensemble), default=0.0)
+                    partiel = 0.5*max(0.0, (meilleur-0.72)/0.28) if meilleur >= 0.72 else 0.0
+                    souple += idf(t)*(1.0 if meilleur == 1.0 else partiel)
+                couverture = min(1.0, max(exacts, souple)/total_idf)
                 sequence = SequenceMatcher(None, qnorm, dnorm).ratio()
                 score = 0.56*lexical + 0.20*caracteres + 0.16*couverture + 0.08*sequence
                 dnums = set(re.findall(r"\d+(?:[.,]\d+)?", dnorm))
                 if qnums != dnums:
-                    score *= 0.45
+                    score = min(score*0.45, 0.45)
                 dneg = bool(NEGATIONS.intersection(dnorm.split()))
                 if qneg != dneg:
-                    score *= 0.65
+                    score = min(score*0.35, 0.35)
             resultats.append({"id": doc.get("id", ""), "question": doc["question"],
                               "reponse": doc["reponse"], "score": round(min(1.0, score), 4),
                               "lexical": round(lexical, 4), "couverture": round(couverture, 4)})
@@ -118,14 +118,16 @@ class MoteurApprentissage:
         if not classes:
             return {"accepte": False, "raison": "aucun_exemple", "suggestions": []}
         meilleur = classes[0]
-        # La couverture évite de répondre « Paris » à « capitale de l'Italie » simplement
-        # parce que les autres mots sont identiques.
         assez_proche = meilleur["score"] >= seuil and meilleur["couverture"] >= 0.72
         if normaliser(question) == normaliser(meilleur["question"]):
             assez_proche = True
         ambigu = False
-        if len(classes) > 1 and normaliser(classes[1]["reponse"]) != normaliser(meilleur["reponse"]):
-            ambigu = classes[1]["score"] >= meilleur["score"]-0.035 and meilleur["score"] < 0.82
+        for autre in classes[1:]:
+            meme_question = normaliser(autre["question"]) == normaliser(meilleur["question"])
+            reponse_differente = normaliser(autre["reponse"]) != normaliser(meilleur["reponse"])
+            if reponse_differente and (meme_question or (autre["score"] >= meilleur["score"]-0.035 and meilleur["score"] < 0.82)):
+                ambigu = True
+                break
         accepte = assez_proche and not ambigu
         return {
             "accepte": accepte,
